@@ -31,6 +31,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwidget.h"
 #include "mainwindow.h"
 #include "media/player/media_player_instance.h"
+#include "mod/mod_options.h"
 #include "mtproto/session_private.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
@@ -443,6 +444,8 @@ void SetupExperimental(
 		std::vector<const char*> options;
 	};
 	const auto categories = std::vector<Category>{
+		// [mod:core]
+		{ Mod::ExperimentalCategoryTitle(), Mod::ExperimentalOptionIds() },
 		{
 			u"Chats"_q,
 			{

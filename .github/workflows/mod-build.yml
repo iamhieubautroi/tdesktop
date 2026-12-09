@@ -1,0 +1,226 @@
+name: Telegram Mod Windows x64
+
+on:
+  push:
+    branches: [mod/main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+
+  windows:
+    name: Windows x64 Release
+    runs-on: windows-latest
+
+    strategy:
+      matrix:
+        arch: [x64]
+        generator: ["Ninja Multi-Config"]
+
+    env:
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+      MOD_BASE_TAG: "v7.5.1"
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Clean up preinstalled software.
+        shell: pwsh
+        run: |
+          $before = (Get-PSDrive C).Free / 1GB
+          Get-Service docker -ErrorAction SilentlyContinue | Stop-Service -ErrorAction SilentlyContinue
+          wsl --shutdown 2> $null
+          Remove-Item "C:\Android\android-sdk", "C:\Program Files\dotnet", "C:\Miniconda", "C:\msys64", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\Docker", "C:\ProgramData\DockerDesktop", "C:\Program Files\PostgreSQL", "C:\PostgreSQL", "C:\Program Files\MongoDB", "C:\Program Files\MySQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item "C:\ghcup", "C:\cabal", "C:\Program Files\LLVM", "C:\vcpkg", "C:\tools\kotlinc", "C:\tools\php", "C:\tools\Apache24", "C:\tools\nginx-*", "C:\selenium", "C:\SeleniumWebDrivers", "C:\Program Files\R", "C:\Program Files (x86)\R", "C:\rtools*", "C:\Program Files\Google\Chrome*", "C:\Program Files (x86)\Google\Chrome*", "C:\Program Files\Mozilla Firefox*", "C:\ProgramData\Package Cache" -Recurse -Force -ErrorAction SilentlyContinue
+          # The _Instances registry is how vswhere finds Visual Studio.
+          Get-ChildItem "C:\ProgramData\Microsoft\VisualStudio\Packages" -Exclude _Instances -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item C:\hostedtoolcache\windows\Go*, C:\hostedtoolcache\windows\Ruby*, C:\hostedtoolcache\windows\PyPy*, C:\hostedtoolcache\windows\Java_*, C:\hostedtoolcache\windows\NuGet* -Recurse -Force -ErrorAction SilentlyContinue
+          Write-Host ('{0:N1} GB -> {1:N1} GB free' -f $before, ((Get-PSDrive C).Free / 1GB))
+          exit 0
+
+      - name: Prepare directories.
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries${{ matrix.arch == 'x64' && '\win64' || '' }}>>%GITHUB_ENV%
+
+      - name: Get repository name.
+        shell: bash
+        run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
+
+      - name: Clone.
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+          path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - name: First set up.
+        shell: bash
+        run: |
+          DOCPATH=$TBUILD/$REPO_NAME/docs/building-win.md
+          SDK="$(grep "SDK version" $DOCPATH | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+
+          echo "$(sha256sum $TBUILD/$REPO_NAME/$PREPARE_PATH | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          echo "Configurate git for cherry-picks."
+          git config --global user.email "you@example.com"
+          git config --global user.name "Sample"
+
+      # Same upstream action, pinned to a fixed commit.
+      - uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        name: Native Tools Command Prompt.
+        with:
+          arch: ${{ matrix.arch }}
+          sdk: ${{ env.SDK }}
+          toolset: ${{ case(matrix.arch == 'arm64', '', '14.44') }}
+
+      - name: NuGet sources.
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: ThirdParty cache.
+        id: cache-third-party
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-${{ runner.arch }}-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ runner.arch }}-third-party-
+
+      - name: Libraries cache.
+        id: cache-libs
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.LibrariesPath }}
+          key: ${{ runner.OS }}-${{ matrix.arch }}-libs-release-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-${{ matrix.arch }}-libs-release-
+
+      - name: Libraries.
+        run: |
+          set CARGO_INCREMENTAL=0
+          call "%TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat" silent
+          if errorlevel 1 exit /b 1
+
+      - name: Read configuration matrix.
+        shell: bash
+        run: |
+          GENERATOR=
+          ARCH="${{ matrix.arch }}"
+          if [ -n "${{ matrix.generator }}" ]; then
+            GENERATOR='-G "${{ matrix.generator }}"'
+            ARCH=
+          fi
+          echo "TDESKTOP_BUILD_GENERATOR=$GENERATOR" >> "$GITHUB_ENV"
+          echo "TDESKTOP_BUILD_ARCH=$ARCH" >> "$GITHUB_ENV"
+
+      - name: List mod hooks.
+        shell: bash
+        working-directory: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+        run: git grep -n '\[mod[:]' -- Telegram
+
+      - name: Free up some disk space.
+        shell: bash
+        run: bash "$TBUILD/$REPO_NAME/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*'
+
+      - name: Telegram Desktop build.
+        shell: pwsh
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TG_API_ID -cnotmatch '^[1-9][0-9]*$' -or $env:TG_API_HASH -cnotmatch '^[a-fA-F0-9]{32}$') {
+            throw 'Check that TG_API_ID and TG_API_HASH are set as repository Actions secrets with the expected format.'
+          }
+
+          $script = Join-Path $env:RUNNER_TEMP 'build-telegram-mod.cmd'
+          @'
+          @echo off
+          setlocal DisableDelayedExpansion
+          cd /d "%TBUILD%\%REPO_NAME%\Telegram" || exit /b 1
+          call configure.bat ^
+            %TDESKTOP_BUILD_GENERATOR% ^
+            %TDESKTOP_BUILD_ARCH% ^
+            -D TDESKTOP_API_ID=%TG_API_ID% ^
+            -D TDESKTOP_API_HASH=%TG_API_HASH% ^
+            -D CMAKE_CONFIGURATION_TYPES=Release ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON
+          if errorlevel 1 exit /b 1
+          set "TG_API_ID="
+          set "TG_API_HASH="
+          cmake --build ..\out --config Release --parallel
+          exit /b %ERRORLEVEL%
+          '@ | Set-Content -LiteralPath $script -Encoding ascii
+          try {
+            & cmd.exe /d /v:off /c $script 2>&1 | ForEach-Object {
+              $line = $_.ToString() -ireplace [regex]::Escape($env:TG_API_HASH), '[REDACTED]'
+              Write-Host ($line.Replace($env:TG_API_ID, '[REDACTED]'))
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Telegram build failed (exit $LASTEXITCODE)." }
+          } finally {
+            Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Package encrypted artifact and record SHA-256.
+        id: package
+        shell: pwsh
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:ARTIFACT_PASSWORD)) {
+            throw 'Set ARTIFACT_PASSWORD as a repository Actions secret.'
+          }
+          $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) { $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
+          if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw '7-Zip not found on the runner.' }
+
+          $releaseDir = Join-Path (Join-Path $env:TBUILD $env:REPO_NAME) 'out\Release'
+          $exe = Join-Path $releaseDir 'Telegram.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Release Telegram.exe missing.' }
+
+          $shortSha = $env:GITHUB_SHA.Substring(0, 8)
+          $name = "TelegramMod-$env:MOD_BASE_TAG-$shortSha"
+          $artifactDir = Join-Path $env:RUNNER_TEMP 'telegram-mod-artifact'
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+          $archive = Join-Path $artifactDir "$name.7z"
+          $password = $env:ARTIFACT_PASSWORD
+          Push-Location $releaseDir
+          try {
+            & $sevenZip a -t7z -mhe=on -mx=5 "-p$password" $archive Telegram.exe *> $null
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+              throw '7-Zip could not create the encrypted archive.'
+            }
+            & $sevenZip t "-p$password" $archive *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'The encrypted archive did not pass its integrity check.' }
+            & $sevenZip l "-p$($password + 'x')" $archive *> $null
+            if ($LASTEXITCODE -eq 0) { throw 'Archive headers were readable with the wrong password.' }
+          } finally {
+            Pop-Location
+          }
+          $sha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "SHA-256 Telegram.exe: $sha"
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "SHA-256 Telegram.exe: $sha"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value @("name=$name", "path=$archive")
+          exit 0
+
+      - name: Upload encrypted artifact.
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
