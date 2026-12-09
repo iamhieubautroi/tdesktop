@@ -1984,9 +1984,14 @@ version: 4
     git checkout FETCH_HEAD
 """)
 
+# Build-only backport of upstream 95af70e20d714fc2b6dd93b2d7427db0825a9669.
+# Keep the v7.5.1 patches and dependency revisions; pin only the Rust resolution.
+rustLockDir = os.path.join(scriptPath, 'tdesktop_rust_lock')
+modifiedEnv['TDESKTOP_RUST_LOCK_DIR'] = rustLockDir
 stage('wallet-engine', """
 version: 4
 depends:patches/wallet-engine.patch
+depends:""" + rustLockDir + """/wallet-serde-json.patch
 win:
     SET "GIT_LFS_SKIP_SMUDGE=1"
 mac:
@@ -1998,6 +2003,7 @@ win_mac:
     git fetch --depth=1 origin """ + walletEngineRevision + """
     git checkout FETCH_HEAD
     git apply ../patches/wallet-engine.patch
+    git apply "$TDESKTOP_RUST_LOCK_DIR/wallet-serde-json.patch"
 """)
 
 tinyasrRevision = 'e034289132667fa8e87dd8d474a4dc59d447b2dc'
@@ -2057,6 +2063,9 @@ stage('tmarkdown', """
 stage('tdesktop_rust', """
 version: 3.""" + tlottieRevision + '.' + walletEngineRevision + '.' + tinyasrRevision + '.' + tinylidRevision + '.' + tmathRevision + '.' + tmarkdownRevision + """
 depends:patches/wallet-engine.patch
+depends:""" + rustLockDir + """/wallet-serde-json.patch
+depends:""" + rustLockDir + """/Cargo.toml
+depends:""" + rustLockDir + """/Cargo.lock
 win:
     SET "RUSTUP_HOME=%THIRDPARTY_DIR%\\rust\\rustup"
     SET "CARGO_HOME=%THIRDPARTY_DIR%\\rust\\cargo"
@@ -2082,13 +2091,9 @@ win:
     echo pub use ::tinylid;>> src\\lib.rs
     echo pub use ::tmath_c;>> src\\lib.rs
     echo pub use ::tmarkdown_c;>> src\\lib.rs
-    cargo add --path ..\\tlottie --features c-api
-    cargo add --path ..\\wallet-engine
-    cargo add --path ..\\tinyasr --features c-api
-    cargo add --path ..\\tinylid --features c-api
-    cargo add --path ..\\tmath\\ffi
-    cargo add --path ..\\tmarkdown\\ffi
-    cargo rustc --lib --release ^
+    copy /Y "%TDESKTOP_RUST_LOCK_DIR%\\Cargo.toml" .
+    copy /Y "%TDESKTOP_RUST_LOCK_DIR%\\Cargo.lock" .
+    cargo rustc --locked --lib --release ^
         --crate-type staticlib --crate-type cdylib ^
         %RUST_BUILD_STD% ^
         --target %RUST_TARGET% ^
@@ -2123,14 +2128,9 @@ mac:
     cargo new --lib --vcs none tdesktop_rust
     cd tdesktop_rust
     printf 'pub use ::tlottie;\\npub use ::wallet_engine;\\npub use ::tinyasr;\\npub use ::tinylid;\\npub use ::tmath_c;\\npub use ::tmarkdown_c;\\n' > src/lib.rs
-    cargo add --path ../tlottie --features c-api
-    cargo add --path ../wallet-engine
-    cargo add --path ../tinyasr --features c-api
-    cargo add --path ../tinylid --features c-api
-    cargo add --path ../tmath/ffi
-    cargo add --path ../tmarkdown/ffi
+    cp "$TDESKTOP_RUST_LOCK_DIR/Cargo.toml" "$TDESKTOP_RUST_LOCK_DIR/Cargo.lock" .
     buildOneArch() {
-        cargo rustc --lib --release \\
+        cargo rustc --locked --lib --release \\
             --crate-type staticlib --crate-type cdylib \\
             --target $1 \\
             --config "profile.release.opt-level='z'" \\
