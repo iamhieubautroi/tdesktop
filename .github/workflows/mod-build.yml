@@ -12,7 +12,8 @@ jobs:
 
   diagnose-libraries:
     # One-off log inspection for build #2. Do not start another Windows build.
-    if: github.event_name == 'push' && github.event.head_commit.message == 'mod(core): diagnose Windows dependency failure'
+    if: >-
+      github.event_name == 'push' && github.event.head_commit.message == 'mod(core): diagnose Windows dependency failure'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -51,7 +52,8 @@ jobs:
           PY
 
   windows:
-    if: github.event_name != 'push' || github.event.head_commit.message != 'mod(core): diagnose Windows dependency failure'
+    if: >-
+      github.event_name != 'push' || github.event.head_commit.message != 'mod(core): diagnose Windows dependency failure'
     name: Windows x64 Release
     runs-on: windows-latest
 
