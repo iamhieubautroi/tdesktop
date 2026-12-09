@@ -10,7 +10,48 @@ permissions:
 
 jobs:
 
+  diagnose-libraries:
+    # One-off log inspection for build #2. Do not start another Windows build.
+    if: github.event_name == 'push' && github.event.head_commit.message == 'mod(core): diagnose Windows dependency failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Summarize the previous dependency failure.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          curl --fail --silent --show-error --location --retry 1 --max-time 60 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            --output "$log" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/jobs/148579256086/logs"
+          python3 - "$log" <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+          lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
+          failure = re.compile(
+              r"\bfailed\b|fatal error|error[: ]|error [CL]\d+|out of memory|"
+              r"no space left|not enough (?:disk )?space|killed|process completed",
+              re.IGNORECASE,
+          )
+          sensitive = re.compile(r"api[_-]?(id|hash)|secret|password|token|authorization|https?://[^ ]*\?", re.IGNORECASE)
+          hits = [i for i, line in enumerate(lines) if failure.search(line)]
+          context = {k for i in hits[-30:] for k in range(max(0, i - 2), min(len(lines), i + 2))}
+          brief = [i for i in sorted(context) if not sensitive.search(lines[i])]
+          for i in brief[-70:]:
+              print("CI> " + lines[i][:500])
+          if not brief:
+              sys.exit("No matching failure details were found in the previous job log.")
+          PY
+
   windows:
+    if: github.event_name != 'push' || github.event.head_commit.message != 'mod(core): diagnose Windows dependency failure'
     name: Windows x64 Release
     runs-on: windows-latest
 
