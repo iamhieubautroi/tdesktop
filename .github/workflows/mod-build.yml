@@ -109,6 +109,8 @@ jobs:
       - name: Libraries.
         run: |
           set CARGO_INCREMENTAL=0
+          rem Upstream's optional symbol exporter requires ATL and is not used by Telegram.
+          set "SKIP_DUMPSYMS=1"
           call "%TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat" silent
           if errorlevel 1 exit /b 1
 
